@@ -2,6 +2,23 @@ import { NextRequest, NextResponse } from "next/server";
 import { storage } from "@/lib/storage";
 import { getStaff } from "@/lib/auth";
 import { getVisitorId } from "@/lib/session";
+import { prisma } from "@/lib/db";
+
+/** الموظف يرى التصاميم المرفقة بطلبات، والصور الأصلية فقط إذا وافق العميل على إرسالها */
+async function staffMayView(key: string) {
+  if (key.startsWith("private/outbox/")) return true;
+  if (key.startsWith("private/designs/")) {
+    const d = await prisma.design.findFirst({ where: { resultPath: key }, select: { id: true } });
+    if (!d) return false;
+    return !!(await prisma.order.findFirst({ where: { designIds: { has: d.id } }, select: { id: true } }));
+  }
+  if (key.startsWith("private/uploads/")) {
+    const up = await prisma.upload.findFirst({ where: { path: key }, include: { designs: { select: { id: true } } } });
+    if (!up || !up.designs.length) return false;
+    return !!(await prisma.order.findFirst({ where: { shareOriginalPhotos: true, designIds: { hasSome: up.designs.map((x) => x.id) } }, select: { id: true } }));
+  }
+  return false;
+}
 
 const TYPES: Record<string, string> = {
   jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", svg: "image/svg+xml",
@@ -20,7 +37,10 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ key: strin
     const owner = key.split("/")[2];
     const staff = await getStaff();
     const sid = await getVisitorId();
-    if (!staff && owner !== sid) return new NextResponse("forbidden", { status: 403 });
+    if (owner !== sid) {
+      if (!staff) return new NextResponse("forbidden", { status: 403 });
+      if (!(await staffMayView(key))) return new NextResponse("forbidden", { status: 403 });
+    }
   }
   const data = await storage().get(key);
   if (!data) return new NextResponse("not found", { status: 404 });

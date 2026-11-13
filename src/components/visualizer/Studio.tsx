@@ -496,7 +496,7 @@ export function Studio({ mode, products, initialProductId, wastePercent }: { mod
           <label className="flex items-start gap-3 rounded-xl bg-sand p-4 text-xs leading-6">
             <input type="checkbox" className="mt-1" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
             <span>
-              أوافق على معالجة صورتي على خوادم سيراميك غاليري لغرض المعاينة فقط. لن تُستخدم الصورة لتدريب أي نموذج ذكاء اصطناعي، ولا تُشارك مع فريق المبيعات إلا إذا وافقت صراحةً عند إرسال الطلب، وتُحذف تلقائيًا بعد مدة محددة.{" "}
+              أوافق على معالجة صورتي على خوادم سيراميك غاليري لغرض المعاينة فقط. لن تُستخدم الصورة لتدريب أي نموذج ذكاء اصطناعي، ولا تصل الصورة الأصلية لفريق المبيعات إلا إذا وافقت صراحةً عند إرسال الطلب، ولا التصاميم إلا إذا أرفقتها بطلبك، وتُحذف تلقائيًا بعد مدة محددة.{" "}
               <Link href="/privacy" className="underline" target="_blank">سياسة الخصوصية</Link>
             </span>
           </label>
