@@ -131,7 +131,9 @@ async function main() {
 
   for (const [i, p] of PRODUCTS.entries()) {
     const exists = await prisma.product.findUnique({ where: { brandId_sku: { brandId: brandIds[p.brand], sku: p.sku } } });
-    if (exists) continue;
+    // --refresh-demo-images: إعادة توليد صور الأصناف التجريبية فقط (دون حذف أي بيانات أخرى)
+    if (exists && !process.argv.includes("--refresh-demo-images")) continue;
+    if (exists && !exists.isDemo) continue;
     const size = sizes[p.size];
     // صورة الخامة بنسبة أبعاد البلاطة الحقيقية
     const long = 1024;
@@ -149,6 +151,14 @@ async function main() {
     const catalog = await sharp({ create: { width: cols * cw, height: rows * ch, channels: 3, background: "#d9d6d0" } }).composite(comps).jpeg({ quality: 88 }).toBuffer();
     const catImg = await saveProductImage(catalog, { folder: "products" });
 
+    if (exists) {
+      const old = await prisma.productImage.findMany({ where: { productId: exists.id } });
+      for (const i of old) for (const k of [i.originalPath, i.previewPath, i.thumbPath]) await storage().remove(k).catch(() => {});
+      await prisma.productImage.deleteMany({ where: { productId: exists.id } });
+      await prisma.productImage.createMany({ data: [ { productId: exists.id, kind: "CATALOG", sortOrder: 0, ...catImg }, { productId: exists.id, kind: "TEXTURE", sortOrder: 1, ...texImg } ] });
+      console.log("  ↻", p.name);
+      continue;
+    }
     await prisma.product.create({
       data: {
         name: p.name, sku: p.sku, refCode: `CG-${String(1000 + i)}`, brandId: brandIds[p.brand], sizeId: size.id,
