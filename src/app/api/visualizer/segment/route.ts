@@ -4,12 +4,13 @@ import { storage } from "@/lib/storage";
 import { getVisitorId, getClientIp } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { consumeAiQuota } from "@/lib/ratelimit";
-import { getSegmentationProvider, localProvider } from "@/lib/ai/segmentation";
+import { getSegmentationProvider, localProvider, segmentRegion } from "@/lib/ai/segmentation";
 
 export const maxDuration = 120;
 
 export async function POST(req: NextRequest) {
-  const { uploadId } = await req.json().catch(() => ({}));
+  const body = await req.json().catch(() => ({}));
+  const { uploadId } = body;
   const sid = await getVisitorId();
   const up = await prisma.upload.findFirst({ where: { id: String(uploadId ?? ""), sessionId: sid } });
   if (!up) return NextResponse.json({ error: "الصورة غير موجودة" }, { status: 404 });
@@ -18,6 +19,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "تجاوزت الحد اليومي للتعرف الآلي. يمكنك تحديد الأرضية يدويًا." }, { status: 429 });
   const img = await storage().get(up.path);
   if (!img) return NextResponse.json({ error: "الصورة غير متاحة" }, { status: 404 });
+  // وضع الحمّام: تجزئة كل سطح داخل حدوده لاستبعاد الأدوات الصحية
+  if (Array.isArray(body.regions)) {
+    const regions = (body.regions as { id: string; polygon: [number, number][] }[]).slice(0, 8);
+    const out: Record<string, string> = {};
+    for (const r of regions) {
+      if (!Array.isArray(r.polygon) || r.polygon.length < 3) continue;
+      const pts = r.polygon.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
+      out[String(r.id)] = `data:image/png;base64,${(await segmentRegion(img, up.width, up.height, pts)).toString("base64")}`;
+    }
+    return NextResponse.json({ masks: out, provider: "local-cv" });
+  }
   let provider = getSegmentationProvider();
   let r;
   try {

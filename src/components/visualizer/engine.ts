@@ -295,10 +295,13 @@ export class Renderer {
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.uniform1i(U(name), unit);
       };
+      // إنشاء كل الخامات قبل الربط (إنشاء خامة جديدة يغيّر الربط على الوحدة النشطة)
+      const texA = this.texFor(s.lower.texture);
+      const texB = this.texFor(s.upper?.texture ?? s.lower.texture);
       bind(0, mk.tex, "uMask");
       bind(1, mk.shade, "uShade");
-      bind(2, this.texFor(s.lower.texture), "uTexA");
-      bind(3, this.texFor(s.upper?.texture ?? s.lower.texture), "uTexB");
+      bind(2, texA, "uTexA");
+      bind(3, texB, "uTexB");
       // mat3 في GLSL عمودي الترتيب
       gl.uniformMatrix3fv(U("uHinv"), false, [Hinv[0], Hinv[3], Hinv[6], Hinv[1], Hinv[4], Hinv[7], Hinv[2], Hinv[5], Hinv[8]]);
       gl.uniform1f(U("uSign"), sign);

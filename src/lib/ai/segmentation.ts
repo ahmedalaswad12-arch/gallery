@@ -194,6 +194,102 @@ export const replicateProvider: SegmentationProvider = {
   },
 };
 
+/**
+ * تجزئة سطح داخل مضلع (جدار/أرضية حمام): يستبعد الأدوات الصحية والمرايا والأثاث.
+ * البذور = أكبر مكوّن متصل من البكسلات القريبة من اللون السائد للسطح، ثم نمو مقيّد بالحواف داخل المضلع.
+ */
+export async function segmentRegion(image: Buffer, W: number, H: number, polygon: [number, number][]): Promise<Buffer> {
+  const SW = 360;
+  const SH = Math.max(32, Math.round((H / W) * SW));
+  const sx = SW / W, sy = SH / H;
+  const { data } = await sharp(image).resize(SW, SH, { fit: "fill" }).blur(1).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const n = SW * SH;
+  const L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n), inside = new Uint8Array(n);
+  const poly = polygon.map(([x, y]) => [x * sx, y * sy]);
+  for (let y = 0; y < SH; y++)
+    for (let x = 0; x < SW; x++) {
+      const i = y * SW + x;
+      const [l, a, b] = rgb2lab(data[i * 3], data[i * 3 + 1], data[i * 3 + 2]);
+      L[i] = l; A[i] = a; B[i] = b;
+      inside[i] = pointInPoly(x + 0.5, y + 0.5, poly) ? 1 : 0;
+    }
+  const ids: number[] = [];
+  for (let i = 0; i < n; i++) if (inside[i]) ids.push(i);
+  if (ids.length < 20) return emptyMask(W, H);
+  const med = (arr: Float32Array) => { const v = ids.map((i) => arr[i]).sort((p, q) => p - q); return v[v.length >> 1]; };
+  const mL = med(L), mA = med(A), mB = med(B);
+  const dist = (i: number) => Math.hypot(L[i] < mL ? (mL - L[i]) * 0.35 : (L[i] - mL) * 0.8, (A[i] - mA) * 1.6, (B[i] - mB) * 1.6);
+  // حواف درجية (وسيط 5 عينات) — حدود المرايا والمغاسل والمراحيض
+  const med5 = (v: number[]) => v.sort((p, q) => p - q)[2];
+  const grad = new Float32Array(n);
+  for (const i of ids) {
+    const x = i % SW, y = (i / SW) | 0;
+    const u: number[] = [], d: number[] = [], l: number[] = [], r: number[] = [];
+    for (let k = 2; k <= 6; k++) {
+      u.push(L[Math.max(0, y - k) * SW + x]); d.push(L[Math.min(SH - 1, y + k) * SW + x]);
+      l.push(L[y * SW + Math.max(0, x - k)]); r.push(L[y * SW + Math.min(SW - 1, x + k)]);
+    }
+    grad[i] = Math.max(Math.abs(med5(u) - med5(d)), Math.abs(med5(l) - med5(r)));
+  }
+  const near = new Uint8Array(n);
+  for (const i of ids) if (dist(i) < 6 && grad[i] < 3.5) near[i] = 1;
+  // أكبر مكون متصل = السطح نفسه
+  const comp = new Int32Array(n).fill(-1);
+  let best = -1, bestSize = 0, cid = 0;
+  const stack: number[] = [];
+  for (const s0 of ids) {
+    if (!near[s0] || comp[s0] >= 0) continue;
+    let size = 0;
+    stack.push(s0); comp[s0] = cid;
+    while (stack.length) {
+      const i = stack.pop()!; size++;
+      const x = i % SW, y = (i / SW) | 0;
+      for (const j of [x > 0 ? i - 1 : -1, x < SW - 1 ? i + 1 : -1, y > 0 ? i - SW : -1, y < SH - 1 ? i + SW : -1])
+        if (j >= 0 && near[j] && comp[j] < 0) { comp[j] = cid; stack.push(j); }
+    }
+    if (size > bestSize) { bestSize = size; best = cid; }
+    cid++;
+  }
+  const mask = new Uint8Array(n);
+  const queue: number[] = [];
+  for (const i of ids) if (comp[i] === best) { mask[i] = 1; queue.push(i); }
+  // نمو بسيط لضم التدرجات والظلال الناعمة
+  for (let q = 0; q < queue.length; q++) {
+    const i = queue[q];
+    const x = i % SW, y = (i / SW) | 0;
+    for (const j of [x > 0 ? i - 1 : -1, x < SW - 1 ? i + 1 : -1, y > 0 ? i - SW : -1, y < SH - 1 ? i + SW : -1]) {
+      if (j < 0 || mask[j] || !inside[j]) continue;
+      if (grad[j] > 3.5 || Math.hypot((L[j] - L[i]) * (L[j] < L[i] ? 0.5 : 1), A[j] - A[i], B[j] - B[i]) > 2 || dist(j) > 10) continue;
+      mask[j] = 1; queue.push(j);
+    }
+  }
+  // إغلاق الهامش الرفيع عند حدود السطح (نافذة كاشف الحواف)
+  for (let it = 0; it < 6; it++) {
+    const add: number[] = [];
+    for (const i of ids) {
+      if (mask[i]) continue;
+      const x = i % SW, y = (i / SW) | 0;
+      for (const j of [x > 0 ? i - 1 : -1, x < SW - 1 ? i + 1 : -1, y > 0 ? i - SW : -1, y < SH - 1 ? i + SW : -1])
+        if (j >= 0 && mask[j] && dist(i) < 8 && Math.hypot(L[i] - L[j], A[i] - A[j], B[i] - B[j]) < 3) { add.push(i); break; }
+    }
+    for (const i of add) mask[i] = 1;
+  }
+  const m = fillSmallHoles(mask, SW, SH, Math.floor(n * 0.0015));
+  const grey = Buffer.alloc(n);
+  for (let i = 0; i < n; i++) grey[i] = m[i] && inside[i] ? 255 : 0;
+  return sharp(grey, { raw: { width: SW, height: SH, channels: 1 } }).resize(W, H, { kernel: "cubic" }).blur(1).png().toBuffer();
+}
+
+function pointInPoly(x: number, y: number, p: number[][]) {
+  let c = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++)
+    if (p[i][1] > y !== p[j][1] > y && x < ((p[j][0] - p[i][0]) * (y - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) c = !c;
+  return c;
+}
+async function emptyMask(W: number, H: number) {
+  return sharp(Buffer.alloc(W * H), { raw: { width: W, height: H, channels: 1 } }).png().toBuffer();
+}
+
 export function getSegmentationProvider(): SegmentationProvider {
   return process.env.SEGMENTATION_PROVIDER === "replicate" && process.env.REPLICATE_API_TOKEN ? replicateProvider : localProvider;
 }

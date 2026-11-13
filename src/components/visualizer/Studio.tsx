@@ -199,9 +199,9 @@ export function Studio({ mode, products, initialProductId, wastePercent }: { mod
       setSurfaces(list);
       setSelected("back");
       setTool("quad");
-      setStatus("اسحب النقاط لتطابق زوايا كل جدار والأرضية، ثم حدّد الأدوات الصحية بأداة «حماية»");
-      setBusy(false);
+      setStatus("اسحب النقاط لتطابق زوايا كل جدار والأرضية، ثم اضغط «التعرف الآلي» لاستبعاد الأدوات الصحية");
       setMaskTick((t) => t + 1);
+      detectSurfaces(list);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [img, upload]);
@@ -336,7 +336,7 @@ export function Studio({ mode, products, initialProductId, wastePercent }: { mod
     if (d.kind === "corner") {
       const q = [...cur.quad] as Quad;
       q[d.idx] = [Math.max(-img.naturalWidth, Math.min(img.naturalWidth * 2, p[0])), Math.max(-img.naturalHeight, Math.min(img.naturalHeight * 2, p[1]))];
-      patch(cur.id, { quad: q });
+      patch(cur.id, { quad: q, baseFromQuad: true });
     } else {
       applyStroke(d.last, p);
       d.last = p;
@@ -364,6 +364,46 @@ export function Studio({ mode, products, initialProductId, wastePercent }: { mod
   function undo() {
     if (!cur) return;
     if (masksRef.current.get(cur.id)?.popUndo()) recomposeAll();
+  }
+
+  // ───── التعرّف الآلي على الأسطح (الحمّام): يستبعد المرايا والمغاسل والمراحيض ─────
+  const surfacesRef = useRef<Surface[]>([]);
+  surfacesRef.current = surfaces;
+  async function detectSurfaces(list = surfacesRef.current) {
+    if (!upload) return;
+    setBusy(true);
+    setStatus("جارٍ التعرف على الجدران والأدوات الصحية…");
+    try {
+      const regions = list.filter((s) => s.enabled).map((s) => ({ id: s.id, polygon: quadPoints(s.quad) }));
+      const r = await fetch("/api/visualizer/segment", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uploadId: upload.id, regions }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      await Promise.all(
+        Object.entries(j.masks as Record<string, string>).map(
+          ([id, url]) =>
+            new Promise<void>((res) => {
+              const im = new Image();
+              im.onload = () => {
+                const m = masksRef.current.get(id);
+                if (m) {
+                  m.setBaseImage(im);
+                  (m as unknown as { _q?: string })._q = JSON.stringify(list.find((s) => s.id === id)?.quad);
+                  m.compose(protectRef.current ?? undefined);
+                }
+                res();
+              };
+              im.src = url;
+            }),
+        ),
+      );
+      setSurfaces((ss) => ss.map((s) => (j.masks[s.id] ? { ...s, baseFromQuad: false } : s)));
+      setMaskTick((t) => t + 1);
+      setStatus("تم التعرف على الأسطح — استخدم «حماية عنصر» أو الفرشاة لأي تصحيح");
+    } catch (e) {
+      setError((e as Error).message || "تعذّر التعرف الآلي");
+      setStatus("");
+    }
+    setBusy(false);
   }
 
   // ───── اختيار صنف ─────
@@ -497,6 +537,7 @@ export function Studio({ mode, products, initialProductId, wastePercent }: { mod
             </button>
           ))}
           <button onClick={undo} className="chip !py-1.5" title="تراجع"><Undo2 className="h-3.5 w-3.5" /> تراجع</button>
+          {mode === "bathroom" && <button onClick={() => detectSurfaces()} disabled={busy} className="chip !py-1.5 border-bronze text-bronze"><Wand2 className="h-3.5 w-3.5" /> التعرف الآلي على الأدوات الصحية</button>}
           <button onClick={() => { setCompare(!compare); setTool("view"); }} className={`chip !py-1.5 ${compare ? "chip-active" : ""}`}>قبل / بعد</button>
         </div>
         {(tool.startsWith("brush") || tool === "protect") && (
